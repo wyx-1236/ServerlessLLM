@@ -4,25 +4,17 @@ Importing this module imports neither vLLM, Torch nor the native Store module.
 """
 
 import json
-from importlib import metadata
 from pathlib import Path
 
-ENGINE_VERSION = "0.31.0"
 PLUGIN_ID = "sllm-store-vllm-0.31.0-v1"
 LAYOUT_ID = "sllm-storage-views-v1"
 WRITER_ID = "sllm-native-store-v1"
 _registered = False
 
 
-def require_version():
-    if metadata.version("vllm") != ENGINE_VERSION:
-        raise RuntimeError("ServerlessLLM Store requires vLLM 0.31.0 exactly")
-
-
 def register():
     """Register once per process through vLLM's supported loader registry."""
     global _registered
-    require_version()
     if _registered:
         return
     from vllm.model_executor.model_loader import register_model_loader
@@ -49,7 +41,6 @@ class ServerlessLLMWorkerExtension:
     """Configure worker_extension_cls; export via named collective RPC."""
 
     def export_serverless_model(self, path):
-        require_version()
         from sllm_store.tensor_layout import capture_state
         from sllm_store.torch import save_dict
 

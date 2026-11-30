@@ -92,12 +92,6 @@ class CustomInstall(install):
         super().run()
 
 
-def remove_prefix(text, prefix):
-    if text.startswith(prefix):
-        return text[len(prefix) :]
-    return text
-
-
 def get_path(*filepath) -> str:
     return os.path.join(ROOT_DIR, *filepath)
 
@@ -185,7 +179,7 @@ class cmake_build_ext(build_ext):
         for ext in self.extensions:
             self.configure(ext)
 
-            ext_target_name = remove_prefix(ext.name, "sllm_store.")
+            ext_target_name = ext.name.removeprefix("sllm_store.")
             # num_jobs = 32
 
             build_args = [

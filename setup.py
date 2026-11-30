@@ -25,12 +25,6 @@ from setuptools import find_packages, setup
 ROOT_DIR = os.path.dirname(__file__)
 
 
-def remove_prefix(text, prefix):
-    if text.startswith(prefix):
-        return text[len(prefix) :]
-    return text
-
-
 def get_path(*filepath) -> str:
     return os.path.join(ROOT_DIR, *filepath)
 

@@ -21,7 +21,6 @@ import os
 from typing import Optional
 
 import ray
-from torch import nn
 from transformers import AutoTokenizer
 
 logger = logging.getLogger("ray")
@@ -153,9 +152,6 @@ def download_lora_adapter(
 
 
 class VllmModelDownloader:
-    def __init__(self):
-        pass
-
     def download_vllm_model(
         self,
         model_name: str,

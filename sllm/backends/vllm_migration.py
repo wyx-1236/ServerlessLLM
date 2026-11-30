@@ -494,7 +494,6 @@ class VllmMigration:
                 "prompt",
                 "prompt_token_ids",
                 "sampling_params",
-                "request_options",
             )
         }
         metadata["request_options"] = copy.deepcopy(

@@ -142,19 +142,6 @@ int Model::ToHost(int num_threads) {
 
   for (int thread_idx = 0; thread_idx < num_threads; ++thread_idx) {
     futures.emplace_back(std::async(std::launch::async, [&, thread_idx]() {
-      size_t partition_id = 0;
-      size_t file_offset = thread_idx * chunk_per_thread * chunk_size;
-      while (partition_id < partition_sizes_.size() &&
-             file_offset >= partition_sizes_.at(partition_id)) {
-        file_offset -= partition_sizes_.at(partition_id);
-        partition_id += 1;
-      }
-      if (partition_id >= partition_sizes_.size()) {
-        LOG(INFO) << "Thread " << thread_idx << " early exits";
-        return 0;
-      }
-      LOG(INFO) << "Thread " << thread_idx << " starting from partition "
-                << partition_id << " offset " << file_offset;
       for (size_t chunk_idx = thread_idx * chunk_per_thread;
            chunk_idx < (thread_idx + 1) * chunk_per_thread &&
            chunk_idx < num_chunks;

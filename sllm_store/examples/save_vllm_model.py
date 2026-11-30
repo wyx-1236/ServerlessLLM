@@ -4,9 +4,6 @@ from typing import Optional
 
 
 class VllmModelDownloader:
-    def __init__(self):
-        pass
-
     def download_vllm_model(
         self,
         model_name: str,

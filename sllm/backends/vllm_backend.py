@@ -187,10 +187,7 @@ class VllmBackend(NumericalQualificationMixin, VllmMigration, SllmBackend):
                 run_task.cancel()
                 await asyncio.gather(run_task, return_exceptions=True)
             await asyncio.gather(
-                *(
-                    vllm_compat.abort(engine, engine_id)
-                    for engine_id in engine_ids
-                )
+                *(engine.abort(engine_id) for engine_id in engine_ids)
             )
         except Exception:
             logger.exception("Engine abort failed for request %s", request_id)
@@ -279,7 +276,8 @@ class VllmBackend(NumericalQualificationMixin, VllmMigration, SllmBackend):
         if self._abort_task is not None:
             await asyncio.shield(self._abort_task)
         try:
-            await vllm_compat.close(self.engine)
+            if self.engine is not None:
+                self.engine.shutdown()
         finally:
             self.engine = None
             async with self.status_lock:

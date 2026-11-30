@@ -42,10 +42,6 @@ from sllm_store.utils import (
 logger = init_logger(__name__)
 
 
-def _get_uuid():
-    return str(uuid.uuid4())
-
-
 def save_dict(
     state_dict: Dict[str, torch.Tensor], model_path: Union[str, os.PathLike]
 ):
@@ -139,7 +135,7 @@ def load_dict_non_blocking(
     )
     logger.debug(f"allocate_cuda_memory takes {time.time() - start} seconds")
 
-    replica_uuid = _get_uuid()
+    replica_uuid = str(uuid.uuid4())
     ret = client.load_into_gpu(
         model_path,
         replica_uuid,

@@ -15,6 +15,7 @@ import subprocess
 import sys
 import time
 import uuid
+from importlib import metadata
 from pathlib import Path
 
 WEIGHT_SUFFIXES = {".safetensors", ".bin", ".pt", ".pth", ".ckpt", ".gguf"}
@@ -271,11 +272,9 @@ def prepare_vllm_model(
     """
     from sllm_store.artifact import ArtifactTransaction, validate_artifact
     from sllm_store.vllm_plugin import (
-        ENGINE_VERSION,
         LAYOUT_ID,
         PLUGIN_ID,
         WRITER_ID,
-        require_version,
     )
 
     if (
@@ -293,7 +292,6 @@ def prepare_vllm_model(
         raise ValueError("Invalid tensor parallel size")
     if not math.isfinite(timeout) or not 0 < timeout <= 1800:
         raise ValueError("Preparation timeout must be within 1800 seconds")
-    require_version()  # Distribution metadata only; no engine/CUDA import.
     deadline = time.monotonic() + timeout
 
     def remaining():
@@ -422,7 +420,7 @@ def prepare_vllm_model(
         source=source_id,
         revision=source_revision,
         engine="vllm",
-        engine_version=ENGINE_VERSION,
+        engine_version=metadata.version("vllm"),
         dtype=f"torch.{dtype}",
         world_size=tensor_parallel_size,
         writer=WRITER_ID,

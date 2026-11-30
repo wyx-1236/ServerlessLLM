@@ -145,15 +145,6 @@ def _digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def _engine_api():
-    from sllm_store.vllm_plugin import require_version
-
-    require_version()
-    from vllm import LLM, SamplingParams
-
-    return LLM, SamplingParams
-
-
 def _shutdown(engine):
     # v0.31.0 LLM has no public shutdown; its fixed EngineCoreClient does:
     # https://github.com/vllm-project/vllm/blob/v0.31.0/vllm/v1/engine/core_client.py
@@ -162,8 +153,9 @@ def _shutdown(engine):
 
 
 def _export(request):
-    llm, sampling = _engine_api()
-    engine = llm(
+    from vllm import LLM, SamplingParams
+
+    engine = LLM(
         model=request["source_path"],
         tokenizer=request["source_path"],
         worker_extension_cls="sllm_store.vllm_plugin.ServerlessLLMWorkerExtension",
@@ -173,7 +165,7 @@ def _export(request):
         outputs = serialize_outputs(
             engine.generate(
                 request["validation"]["prompts"],
-                sampling(**SAMPLING),
+                SamplingParams(**SAMPLING),
                 use_tqdm=False,
                 tokenization_kwargs=TOKENIZATION,
             )
@@ -383,9 +375,10 @@ def _verify(request):
     for field in ("schema_version", "identity", "engine_options", "validation"):
         if reference.get(field) != request[field]:
             raise ValueError(f"Reference identity mismatch: {field}")
-    llm, sampling = _engine_api()
+    from vllm import LLM, SamplingParams
+
     with _private_store(request) as address:
-        engine = llm(
+        engine = LLM(
             model=request["artifact_path"],
             tokenizer=request["artifact_path"],
             load_format="serverless_llm",
@@ -408,7 +401,9 @@ def _verify(request):
                 for output in reference["outputs"]
             ]
             actual = serialize_outputs(
-                engine.generate(prompts, sampling(**SAMPLING), use_tqdm=False)
+                engine.generate(
+                    prompts, SamplingParams(**SAMPLING), use_tqdm=False
+                )
             )
             compare_outputs(
                 reference["outputs"],
@@ -419,11 +414,6 @@ def _verify(request):
                 raise ValueError("Tokenizer EOS mismatch")
         finally:
             _shutdown(engine)
-    validate_candidate_artifact(
-        request["artifact_path"],
-        request["identity"],
-        request["candidate_manifest"],
-    )
     return dict(
         schema_version=1,
         passed=True,

@@ -15,7 +15,6 @@
 #  see the license for the specific language governing permissions and         #
 #  limitations under the license.                                              #
 # ---------------------------------------------------------------------------- #
-import json
 import os
 import threading
 import time
@@ -23,24 +22,14 @@ import uuid
 from copy import deepcopy
 from typing import Any, Dict, List, Optional
 
-import peft
 import torch
 import torch.nn.functional as F
-import transformers
-from datasets import load_dataset
-from peft import LoraConfig, PeftModel, get_peft_model
-from transformers import (
-    AutoModelForCausalLM,
-    AutoTokenizer,
-    PreTrainedTokenizerBase,
-    Trainer,
-    TrainingArguments,
-)
+from transformers import AutoTokenizer
 from transformers.generation.streamers import BaseStreamer
 
 from sllm.backends.backend_utils import BackendStatus, SllmBackend
 from sllm.logger import init_logger
-from sllm_store.transformers import load_lora, load_model, save_lora
+from sllm_store.transformers import load_lora, load_model
 
 logger = init_logger(__name__)
 
@@ -98,15 +87,6 @@ class TransformersBackend(SllmBackend):
         self.tokenizer = None
         self.past_key_values = None
 
-    def convert_str_to_json(self, json_str):
-        try:
-            # Parse the JSON string and return the corresponding Python object
-            json_obj = json.loads(json_str)
-            return json_obj
-        except json.JSONDecodeError as e:
-            logger.error(f"Failed to decode JSON string: {e}")
-            return None
-
     def init_backend(self) -> None:
         with self.status_lock:
             if self.status != BackendStatus.UNINITIALIZED:
@@ -122,7 +102,7 @@ class TransformersBackend(SllmBackend):
                 torch_dtype = torch.float16
             if hf_model_class is None:
                 logger.error(
-                    f"hf_model_class cannot be None. Please provide a valid model class"
+                    "hf_model_class cannot be None. Please provide a valid model class"
                 )
                 raise ValueError(
                     "hf_model_class cannot be None. Please provide a valid model class"
@@ -248,7 +228,7 @@ class TransformersBackend(SllmBackend):
             prompt = self.tokenizer.apply_chat_template(
                 messages, add_generation_prompt=True, tokenize=False
             )
-        except Exception as e:
+        except Exception:
             prompt = "\n".join(
                 f"{message['role'].capitalize()}: {message['content']}"
                 for message in messages
@@ -463,7 +443,7 @@ class TransformersBackend(SllmBackend):
             prompt = self.tokenizer.apply_chat_template(
                 messages, add_generation_prompt=True, tokenize=False
             )
-        except Exception as e:
+        except Exception:
             prompt = "\n".join(
                 f"{message['role'].capitalize()}: {message['content']}"
                 for message in messages

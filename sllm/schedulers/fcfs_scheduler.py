@@ -222,16 +222,3 @@ class FcfsScheduler(SllmScheduler):
             self.worker_nodes = updated_worker_nodes
 
         return updated_worker_nodes
-
-    # TODO: implement a dedicated class to manage worker nodes
-    async def _update_worker_nodes(self, worker_nodes) -> None:
-        async with self.metadata_lock:
-            updated_worker_nodes = copy.deepcopy(self.worker_nodes)
-        for node_id, node_info in worker_nodes.items():
-            if node_id not in updated_worker_nodes:
-                logger.error(f"Node {node_id} not found")
-                continue
-            updated_worker_nodes[node_id] = copy.deepcopy(node_info)
-        async with self.metadata_lock:
-            self.worker_nodes = updated_worker_nodes
-        logger.info(f"Worker nodes updated: {updated_worker_nodes}")

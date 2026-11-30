@@ -18,10 +18,12 @@
 
 import asyncio
 import importlib
+import json
 import os
 import sys
 import logging
 import time
+from pathlib import Path
 from typing import Optional
 import torch
 import click
@@ -52,33 +54,6 @@ def resolve_storage_path(cli_path: Optional[str]) -> str:
     if env_path:
         return os.path.expanduser(env_path)
     return os.path.expanduser("~/models/")
-
-
-class VllmModelDownloader:
-    def __init__(self):
-        pass
-
-    def download_vllm_model(
-        self,
-        model_name: str,
-        torch_dtype: str,
-        tensor_parallel_size: int = 1,
-        storage_path: Optional[str] = None,
-        local_model_path: Optional[str] = None,
-        pattern: Optional[str] = None,
-        max_size: Optional[int] = None,
-    ):
-        from sllm_store.vllm_export import export_vllm_model
-
-        export_vllm_model(
-            model_name,
-            torch_dtype,
-            tensor_parallel_size,
-            storage_path=resolve_storage_path(storage_path),
-            local_model_path=local_model_path,
-            pattern=pattern,
-            max_size=max_size,
-        )
 
 
 logger = init_logger(__name__)
@@ -199,9 +174,10 @@ def save(
 
     try:
         if backend == "vllm":
-            downloader = VllmModelDownloader()
+            from sllm_store.vllm_export import export_vllm_model
+
             storage_path = os.path.join(storage_path, "vllm")
-            downloader.download_vllm_model(
+            export_vllm_model(
                 model_name,
                 "float16",
                 tensor_parallel_size=tensor_parallel_size,
@@ -308,11 +284,28 @@ def load(
         if backend == "vllm":
             from vllm import LLM
 
-            model_full_path = os.path.join(storage_path, "vllm", model_name)
+            from sllm_store.artifact import MANIFEST, validate_artifact
+
+            store_root = Path(storage_path).resolve()
+            model_path = (store_root / "vllm" / model_name).resolve()
+            if not model_path.is_relative_to(store_root):
+                raise ValueError("Artifact must be contained in store_root")
+            manifest = json.loads(
+                (model_path / MANIFEST).read_text(encoding="utf-8")
+            )
+            identity = manifest["identity"]
+            validate_artifact(model_path, identity)
             llm = LLM(
-                model=model_full_path,
+                model=str(model_path),
                 load_format="serverless_llm",
-                dtype="float16",
+                dtype=identity["dtype"].removeprefix("torch."),
+                tensor_parallel_size=identity["world_size"],
+                model_loader_extra_config={
+                    "artifact_path": str(model_path),
+                    "identity": identity,
+                    "store_root": str(store_root),
+                    "store_address": "127.0.0.1:8073",
+                },
             )
             logger.info(
                 f"Model loading time: {time.time() - start_load_time:.2f}s"

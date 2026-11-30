@@ -1,4 +1,4 @@
-"""The only vLLM 0.31.0 construction and lifecycle compatibility boundary."""
+"""Construct vLLM engines and map ServerlessLLM configuration to their API."""
 
 import json
 import os
@@ -14,7 +14,6 @@ def engine_args(model, config):
     projected = resolve_vllm_config(
         model,
         config,
-        engine_version=vllm.__version__,
         engine_fields={field.name for field in fields(vllm.AsyncEngineArgs)},
         storage_path=os.getenv("STORAGE_PATH", os.path.expanduser("~/models")),
     )
@@ -25,7 +24,7 @@ def engine_args(model, config):
         manifest = json.loads((path / "artifact-manifest.json").read_text())
         identity = manifest["identity"]
         validate_artifact(path, identity)
-        if identity.get("engine_version") != "0.31.0":
+        if identity.get("engine_version") != vllm.__version__:
             raise ValueError("Artifact engine version mismatch")
         if projected.get("tensor_parallel_size", 1) != identity.get(
             "world_size"
@@ -71,17 +70,6 @@ def engine_args(model, config):
 
     configure_args(args)
     return args
-
-
-async def abort(engine, request_id):
-    # v0.31 AsyncLLM.abort is async; the public request id is positional.
-    await engine.abort(request_id)
-
-
-async def close(engine):
-    if engine is None:
-        return
-    engine.shutdown()
 
 
 def create(args):

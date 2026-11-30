@@ -1,4 +1,4 @@
-"""Fixed-version Store loader for bounded Qwen3 dense execution state.
+"""Store loader for bounded Qwen3 dense execution state.
 
 API reference: vLLM v0.31.0 BaseModelLoader and weight_cache/ipc_loader.py.
 CPU construction is deliberate: no duplicate full CUDA model allocation.
@@ -6,6 +6,7 @@ This candidate adapter still requires real engine/GPU qualification.
 """
 
 import json
+from importlib import metadata
 from pathlib import Path
 
 import torch
@@ -14,11 +15,9 @@ from vllm.model_executor.model_loader.base_loader import BaseModelLoader
 from sllm_store.artifact import validate_artifact, validate_candidate_artifact
 from sllm_store.tensor_layout import bind_state, capture_state
 from sllm_store.vllm_plugin import (
-    ENGINE_VERSION,
     LAYOUT_ID,
     PLUGIN_ID,
     WRITER_ID,
-    require_version,
     tensor_parallel_identity,
 )
 
@@ -31,7 +30,6 @@ class ServerlessLLMModelLoader(BaseModelLoader):
     """
 
     def __init__(self, load_config):
-        require_version()
         super().__init__(load_config)
         extra = load_config.model_loader_extra_config
         allowed = {
@@ -56,7 +54,7 @@ class ServerlessLLMModelLoader(BaseModelLoader):
         self.identity = extra.get("identity")
         required = dict(
             engine="vllm",
-            engine_version=ENGINE_VERSION,
+            engine_version=metadata.version("vllm"),
             plugin=PLUGIN_ID,
             layout=LAYOUT_ID,
             writer=WRITER_ID,
@@ -143,7 +141,6 @@ class ServerlessLLMModelLoader(BaseModelLoader):
         )
 
     def load_model(self, vllm_config, model_config, prefix=""):
-        require_version()
         architecture = model_config.hf_config.architectures
         if architecture != ["Qwen3ForCausalLM"]:
             raise ValueError("CPU skeleton is restricted to dense Qwen3")

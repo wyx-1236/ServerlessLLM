@@ -16,7 +16,6 @@
 #  limitations under the license.                                              #
 # ---------------------------------------------------------------------------- #
 import asyncio
-import logging
 import uuid
 from typing import Dict, List, Optional
 
@@ -81,7 +80,6 @@ class RoundRobinRouter(SllmRouter):
         self.ready_inference_instances: Dict[str, InstanceHandle] = {}  # type:ignore
         # Fine-tuning instance pools
         self.starting_ft_instances: Dict[str, InstanceHandle] = {}  # type:ignore
-        self.deleting_ft_instances: Dict[str, InstanceHandle] = {}  # type:ignore
         self.ready_ft_instances: Dict[str, InstanceHandle] = {}  # type:ignore
         self.instance_management_lock = asyncio.Lock()
 
@@ -311,21 +309,43 @@ class RoundRobinRouter(SllmRouter):
         await asyncio.gather(*starts, return_exceptions=True)
         # Escalate any graceful drains before joining their owning tasks.
         async with self.instance_management_lock:
-            draining = list(self.deleting_inference_instances.values())
-        await asyncio.gather(
-            *(item.backend_instance.shutdown.remote() for item in draining),
+            draining = list(self.deleting_inference_instances.items())
+            finishes = list(self.finish_tasks)
+        drain_outcomes = await asyncio.gather(
+            *(item.backend_instance.shutdown.remote() for _, item in draining),
             return_exceptions=True,
         )
-        await asyncio.gather(*list(self.finish_tasks), return_exceptions=True)
+        outcomes = await asyncio.gather(
+            *finishes, return_exceptions=True
+        )
+        for (instance_id, _), outcome in zip(draining, drain_outcomes):
+            if isinstance(outcome, BaseException):
+                if instance_id in self.deleting_inference_instances:
+                    outcomes.append(outcome)
+                else:
+                    # The drain owner already completed kill and deallocation.
+                    logger.warning(
+                        "Concurrent shutdown failed after releasing instance %s",
+                        instance_id,
+                        exc_info=(type(outcome), outcome, outcome.__traceback__),
+                    )
         async with self.instance_management_lock:
             deleted = list(self.ready_inference_instances)
-        outcomes = await asyncio.gather(
-            *(self._shutdown_instance(item) for item in deleted),
-            return_exceptions=True,
+        outcomes.extend(
+            await asyncio.gather(
+                *(self._shutdown_instance(item) for item in deleted),
+                return_exceptions=True,
+            )
         )
         failures = [
             item for item in outcomes if isinstance(item, BaseException)
         ]
+        if self.deleting_inference_instances:
+            failures.append(
+                RuntimeError(
+                    f"Unreleased instances: {list(self.deleting_inference_instances)}"
+                )
+            )
         if failures:
             raise RuntimeError("Instance cleanup failed") from failures[0]
         return deleted
@@ -646,11 +666,9 @@ class RoundRobinRouter(SllmRouter):
         try:
             await instance.backend_instance.stop.remote()
         finally:
-            try:
-                await self._release_instance(instance_id, instance)
-            finally:
-                async with self.instance_management_lock:
-                    self.deleting_inference_instances.pop(instance_id, None)
+            await self._release_instance(instance_id, instance)
+            async with self.instance_management_lock:
+                self.deleting_inference_instances.pop(instance_id, None)
 
     async def _release_instance(self, instance_id, instance):
         try:

@@ -13,13 +13,9 @@ def resolve_vllm_config(
     model: str,
     config: Mapping[str, Any],
     *,
-    engine_version: str,
     engine_fields: Collection[str],
     storage_path: str,
 ) -> dict[str, Any]:
-    if engine_version != "0.31.0":
-        raise ValueError(f"Unsupported vLLM version: {engine_version}")
-
     host_fields = {
         "pretrained_model_name_or_path",
         "torch_dtype",

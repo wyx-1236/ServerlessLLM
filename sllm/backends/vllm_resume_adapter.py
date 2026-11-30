@@ -6,7 +6,10 @@ local: control-plane validation of a snapshot does not initialize an engine.
 
 import asyncio
 import copy
+import logging
 from types import MethodType
+
+logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 1
 RESUME_KEY = "_sllm_resume_v1"
@@ -150,11 +153,6 @@ async def prepare_request(engine, inputs, sampling_params, request_id):
     )
     prompt = inputs if isinstance(inputs, str) else inputs.get("prompt")
     return request, _metadata(request, prompt)
-
-
-def request_metadata(engine, request_id):
-    value = engine._sllm_resume_adapter["metadata"].get(request_id)
-    return copy.deepcopy(value)
 
 
 def forget_request(engine, request_id):
@@ -508,6 +506,7 @@ async def resume(engine, snapshot, internal_root):
         return
     events = asyncio.Queue()
     child_ids = child_request_ids(snapshot, internal_root)
+    finished_children = set()
 
     async def run_choice(choice, request_id):
         try:
@@ -537,6 +536,8 @@ async def resume(engine, snapshot, internal_root):
                 choice,
             )
             async for output in engine.generate(request, params, request_id):
+                if output.finished:
+                    finished_children.add(request_id)
                 await events.put((choice["index"], output))
         except Exception as error:
             await events.put((choice["index"], error))
@@ -577,9 +578,20 @@ async def resume(engine, snapshot, internal_root):
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
-        await asyncio.gather(
-            *(engine.abort(child_id) for child_id in child_ids),
+        unfinished = [
+            child_id for child_id in child_ids
+            if child_id not in finished_children
+        ]
+        outcomes = await asyncio.gather(
+            *(engine.abort(child_id) for child_id in unfinished),
             return_exceptions=True,
         )
+        for child_id, outcome in zip(unfinished, outcomes):
+            if isinstance(outcome, BaseException):
+                logger.error(
+                    "Failed to abort resumed child %s",
+                    child_id,
+                    exc_info=(type(outcome), outcome, outcome.__traceback__),
+                )
         for child_id in child_ids:
             forget_request(engine, child_id)
