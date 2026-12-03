@@ -17,7 +17,7 @@ We strongly recommend using Docker (Compose) as detailed in the [Docker Compose 
 Ensure your system meets the following prerequisites:
 
 -   **OS**: Ubuntu 20.04
--   **Python**: 3.10
+-   **Python**: 3.12
 -   **GPU**: NVIDIA GPU with compute capability 7.0 or higher
 
 ### Installing with pip
@@ -28,7 +28,7 @@ Follow these steps to install ServerlessLLM using pip:
 
 ```bash
 # Create and activate a conda environment
-conda create -n sllm python=3.10 -y
+conda create -n sllm python=3.12 -y
 conda activate sllm
 
 # Install ServerlessLLM and its store component
@@ -39,7 +39,7 @@ pip install serverless-llm serverless-llm-store
 
 ```bash
 # Create and activate a conda environment
-conda create -n sllm-worker python=3.10 -y
+conda create -n sllm-worker python=3.12 -y
 conda activate sllm-worker
 
 # Install ServerlessLLM (worker version) and its store component
@@ -47,7 +47,7 @@ pip install "serverless-llm[worker]" serverless-llm-store
 ```
 
 :::note
-If you plan to integrate vLLM with ServerlessLLM, a patch needs to be applied to the vLLM repository. For detailed instructions, please refer to the [vLLM Patch](#vllm-patch) section.
+Installing `serverless-llm-store` in the worker environment registers the `serverless_llm` loader automatically. See the [vLLM Store plugin](#vllm-store-plugin) section for details.
 :::
 
 ### Installing from Source
@@ -63,7 +63,7 @@ To install ServerlessLLM from source, follow these steps:
 2.  Create the head environment:
     ```bash
     # Create and activate a conda environment
-    conda create -n sllm python=3.10 -y
+    conda create -n sllm python=3.12 -y
     conda activate sllm
 
     # Install sllm_store (pip install is recommended for speed)
@@ -78,7 +78,7 @@ To install ServerlessLLM from source, follow these steps:
 3.  Create the worker environment:
     ```bash
     # Create and activate a conda environment
-    conda create -n sllm-worker python=3.10 -y
+    conda create -n sllm-worker python=3.12 -y
     conda activate sllm-worker
 
     # Install sllm_store (pip install is recommended for speed)
@@ -90,16 +90,11 @@ To install ServerlessLLM from source, follow these steps:
     pip install ".[worker]"
     ```
 
-### vLLM Patch
+### vLLM Store plugin
 
-To use vLLM with ServerlessLLM, you must apply a patch. The patch file is located at `sllm_store/vllm_patch/sllm_load.patch` within the ServerlessLLM repository. This patch has been tested with vLLM version `0.11.2`.
-
-Apply the patch using the following script:
-
-```bash
-conda activate sllm-worker
-./sllm_store/vllm_patch/patch.sh
-```
+vLLM discovers the Store loader through the `vllm.general_plugins` entry point.
+Installing `serverless-llm-store` in the worker environment registers the
+`serverless_llm` loader automatically. No vLLM source patch is required.
 
 ## Running ServerlessLLM Locally
 

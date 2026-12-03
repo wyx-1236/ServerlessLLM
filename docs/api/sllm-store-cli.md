@@ -11,14 +11,14 @@ ServerlessLLM Store's CLI allows the use `sllm-store`'s functionalities within a
 
 ## Requirements
 - OS: Ubuntu 22.04
-- Python: 3.10
+- Python: 3.12
 - GPU: compute capability 7.0 or higher
 
 ## Installations
 
 ### Create a virtual environment
 ``` bash
-conda create -n sllm-store python=3.10 -y
+conda create -n sllm-store python=3.12 -y
 conda activate sllm-store
 ```
 
@@ -231,12 +231,6 @@ sllm-store load --model facebook/opt-1.3b --backend transformers --adapter --ada
 
 #### Note: loading vLLM models
 
-To load models with vLLM, you need to apply a compatibility patch to your vLLM installation. This patch has been tested with vLLM version `0.11.2`.
-
-```bash
-   ./sllm_store/vllm_patch/patch.sh
-```
-
-:::note
-The patch file is located at `sllm_store/vllm_patch/sllm_load.patch` in the ServerlessLLM repository.
-:::
+Install `serverless-llm-store` in the same environment as vLLM.
+The `vllm.general_plugins` entry point automatically registers the
+`serverless_llm` model loader. No vLLM source patch is required.

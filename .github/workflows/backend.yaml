@@ -6,14 +6,14 @@ on:
     branches:
       - main
     paths:
-      - 'sllm/serve/backends/**'
+      - 'sllm/**'
 
 jobs:
     backend_tests:
         runs-on: [self-hosted, nvidia]
         if: contains(github.event.pull_request.labels.*.name, 'ready-for-gpu-testing')
         container:
-          image: nvcr.io/nvidia/cuda:12.6.1-cudnn-devel-ubuntu22.04
+          image: nvidia/cuda:13.0.2-devel-ubuntu24.04
           options: --gpus all
         steps:
             - name: Checkout code
@@ -22,7 +22,7 @@ jobs:
             - name: Set up Python
               uses: actions/setup-python@v5
               with:
-                  python-version: '3.10'
+                  python-version: '3.12'
 
             # - name: Install dependencies
             #   run: |
@@ -44,8 +44,7 @@ jobs:
               run: |
                   cd sllm_store && \
                   rm -rf build && \
-                  pip install . && \
-                  ./vllm_patch/patch.sh
+                  pip install .
 
             - name: Install ServerlessLLM
               run: |

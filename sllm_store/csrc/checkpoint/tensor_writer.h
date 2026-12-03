@@ -19,6 +19,7 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "aligned_buffer.h"
 
@@ -31,7 +32,6 @@ class TensorWriter final {
   ~TensorWriter();
 
   uint64_t writeRecord(const char* data, size_t size);
-  void finish();
 
  private:
   size_t offset_ = 0;

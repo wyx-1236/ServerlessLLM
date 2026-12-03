@@ -51,6 +51,8 @@ class SllmController:
         # Register model info
         self.registered_models = {}
 
+        self.fine_tuning_jobs = {}
+        self.ft_job_lock = asyncio.Lock()
         self.ft_job_store = FineTuningJobStore.remote()
 
     async def start(self):
@@ -61,7 +63,7 @@ class SllmController:
             self.running = True
 
         # Start the fine-tuning job processor
-        self.ft_processor = asyncio.create_task(self._process_ft_jobs())
+        asyncio.create_task(self._process_ft_jobs())
 
         logger.info("Starting store manager")
         enable_storage_aware = self.config.get("enable_storage_aware", False)
@@ -91,7 +93,7 @@ class SllmController:
                 "enable_migration": enable_migration,
             }
         )
-        await self.scheduler.start.remote()
+        self.scheduler.start.remote()
 
     async def register(self, model_config):
         if not self.running:
@@ -165,20 +167,14 @@ class SllmController:
                 logger.error(f"Model {model_name} already registered")
                 return
 
-        try:
-            await request_router.start.remote(auto_scaling_config)
-            # Publish only after this newly created router has started.
-            async with self.metadata_lock:
-                self.registered_models[model_name] = model_config
-                self.request_routers[model_name] = request_router
-        except BaseException:
-            try:
-                ray.kill(request_router, no_restart=True)
-            except Exception:
-                logger.exception("Failed to clean up new router for %s", model_name)
-            raise
+        request_router.start.remote(auto_scaling_config)
 
         logger.info(f"Model {model_name} registered")
+
+        # Mark model as registered only after model registered successfully
+        async with self.metadata_lock:
+            self.registered_models[model_name] = model_config
+            self.request_routers[model_name] = request_router
 
     async def register_ft_job(self, job_config):
         job_id = str(uuid.uuid4())
@@ -279,6 +275,7 @@ class SllmController:
                 await router.shutdown.remote()
             finally:
                 ray.kill(router, no_restart=True)
+        del router
 
     async def get_models(self):
         async with self.metadata_lock:
@@ -384,34 +381,12 @@ class SllmController:
             self.running = False
 
         # delete all models
-        if hasattr(self, "ft_processor"):
-            self.ft_processor.cancel()
-            await asyncio.gather(self.ft_processor, return_exceptions=True)
         async with self.metadata_lock:
-            models = list(self.request_routers)
-        outcomes = await asyncio.gather(
-            *(self.delete(name) for name in models), return_exceptions=True
-        )
-        failures = [
-            item for item in outcomes if isinstance(item, BaseException)
-        ]
-        try:
-            await self.scheduler.shutdown.remote()
-        except Exception as error:
-            failures.append(error)
-        finally:
-            for actor in (
-                self.scheduler,
-                self.store_manager,
-                self.ft_job_store,
-            ):
-                try:
-                    ray.kill(actor, no_restart=True)
-                except Exception as error:
-                    logger.exception("Owned control actor cleanup failed")
-                    failures.append(error)
-        if failures:
-            raise RuntimeError("Control cleanup failed") from failures[0]
+            delete_tasks = [
+                self._delete(model_name)
+                for model_name in self.request_routers.keys()
+            ]
+            await asyncio.gather(*delete_tasks)
 
     async def _start_ft_job(self, job_id, job_info):
         await self.ft_job_store.update_status.remote(job_id, "running")

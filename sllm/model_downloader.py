@@ -18,9 +18,11 @@
 import importlib
 import logging
 import os
+import shutil
 from typing import Optional
 
 import ray
+from torch import nn
 from transformers import AutoTokenizer
 
 logger = logging.getLogger("ray")
@@ -69,7 +71,7 @@ def download_transformers_model(
         trust_remote_code=True,
     )
 
-    tokenizer = AutoTokenizer.from_pretrained(model_name)
+    tokenizer = AutoTokenizer.from_pretrained(pretrained_model_name_or_path)
 
     from sllm_store.transformers import save_model
 
@@ -152,6 +154,9 @@ def download_lora_adapter(
 
 
 class VllmModelDownloader:
+    def __init__(self):
+        pass
+
     def download_vllm_model(
         self,
         model_name: str,
@@ -160,26 +165,90 @@ class VllmModelDownloader:
         tensor_parallel_size: int = 1,
         pattern: Optional[str] = None,
         max_size: Optional[int] = None,
-        *,
-        revision: Optional[str] = None,
-        source_snapshot=None,
     ):
-        if pattern is not None or max_size is not None:
-            # The original patch accepted these arguments but ignored them.
-            logger.warning(
-                "pattern and max_size are ignored, as in the original exporter"
+        import gc
+        from tempfile import TemporaryDirectory
+
+        import torch
+        from huggingface_hub import snapshot_download
+        from vllm import LLM
+
+        # set the storage path
+        storage_path = os.getenv("STORAGE_PATH", os.path.expanduser("~/models"))
+        model_path = os.path.join(storage_path, "vllm", model_name)
+        if os.path.exists(model_path):
+            logger.info(f"{model_path} already exists")
+            return
+
+        cache_dir = TemporaryDirectory()
+        try:
+            if os.path.exists(pretrained_model_name_or_path):
+                input_dir = pretrained_model_name_or_path
+            else:
+                # download from huggingface
+                input_dir = snapshot_download(
+                    pretrained_model_name_or_path or model_name,
+                    cache_dir=cache_dir.name,
+                    allow_patterns=[
+                        "*.safetensors",
+                        "*.bin",
+                        "*.json",
+                        "*.txt",
+                    ],
+                )
+            logger.info(f"Loading model from {input_dir}")
+
+            # load models from the input directory
+            llm_writer = LLM(
+                model=input_dir,
+                download_dir=input_dir,
+                dtype=torch_dtype,
+                tensor_parallel_size=tensor_parallel_size,
+                num_gpu_blocks_override=2,
+                enforce_eager=True,
+                max_model_len=16,
+                trust_remote_code=True,
+                worker_extension_cls=(
+                    "sllm_store.vllm_loader.ServerlessLLMWorkerExtension"
+                ),
             )
-
-        from sllm.vllm_preparation import prepare_vllm_model
-
-        return prepare_vllm_model(
-            model_name,
-            pretrained_model_name_or_path or model_name,
-            torch_dtype,
-            tensor_parallel_size,
-            storage_path=os.getenv(
-                "STORAGE_PATH", os.path.expanduser("~/models")
-            ),
-            revision=revision,
-            source_snapshot=source_snapshot,
-        )
+            # save the models in the ServerlessLLM format
+            llm_writer.collective_rpc(
+                "save_serverless_llm_state",
+                args=(model_path, pattern, max_size),
+            )
+            for file in os.listdir(input_dir):
+                # Copy the metadata files into the output directory
+                if os.path.splitext(file)[1] not in (
+                    ".bin",
+                    ".pt",
+                    ".safetensors",
+                ):
+                    src_path = os.path.join(input_dir, file)
+                    dest_path = os.path.join(model_path, file)
+                    logger.info(src_path)
+                    logger.info(dest_path)
+                    if os.path.isdir(src_path):
+                        shutil.copytree(
+                            src_path, dest_path, dirs_exist_ok=True
+                        )
+                    else:
+                        shutil.copy(src_path, dest_path)
+            if hasattr(llm_writer, "llm_engine") and hasattr(
+                llm_writer.llm_engine, "engine_core"
+            ):
+                llm_writer.llm_engine.engine_core.shutdown()
+            del llm_writer
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+                torch.cuda.synchronize()
+        except Exception as e:
+            logger.info(f"An error occurred while saving the model: {e}")
+            # remove the output dir
+            shutil.rmtree(model_path, ignore_errors=True)
+            raise RuntimeError(
+                f"Failed to save {model_name} for vllm backend: {e}"
+            )
+        finally:
+            cache_dir.cleanup()

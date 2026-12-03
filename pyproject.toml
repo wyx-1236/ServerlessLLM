@@ -1,33 +1,9 @@
 [build-system]
 requires = [
-    "setuptools>=77.0.3,<81",
-    "wheel>=0.45,<1",
+    "setuptools",
+    "wheel",
 ]
 build-backend = "setuptools.build_meta"
-
-[project]
-name = "serverless-llm"
-version = "0.8.0"
-readme = "README.md"
-requires-python = ">=3.12,<3.13"
-dynamic = ["dependencies", "optional-dependencies"]
-
-[project.scripts]
-sllm = "sllm.cli.clic:cli"
-
-[tool.setuptools.dynamic]
-dependencies = {file = ["requirements.txt"]}
-optional-dependencies.worker = {file = ["requirements-worker.txt"]}
-optional-dependencies.test = {file = ["requirements-worker.txt", "requirements-test.txt"]}
-
-[tool.uv]
-environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
-
-[tool.uv.sources]
-serverless-llm-store = {path = "sllm_store"}
-
-[dependency-groups]
-build = ["cmake>=3.20,<4", "ninja", "setuptools>=77.0.3,<81", "wheel>=0.45,<1"]
 
 
 [tool.ruff]

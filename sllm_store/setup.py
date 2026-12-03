@@ -26,6 +26,7 @@ from setuptools import Extension, setup
 from setuptools.command.build_ext import build_ext
 from setuptools.command.install import install
 
+
 from torch.utils.cpp_extension import CUDA_HOME
 from torch.utils.cpp_extension import ROCM_HOME
 
@@ -92,6 +93,17 @@ class CustomInstall(install):
         super().run()
 
 
+def fetch_requirements(path):
+    with open(path, "r") as fd:
+        return [r.strip() for r in fd.readlines()]
+
+
+def remove_prefix(text, prefix):
+    if text.startswith(prefix):
+        return text[len(prefix) :]
+    return text
+
+
 def get_path(*filepath) -> str:
     return os.path.join(ROOT_DIR, *filepath)
 
@@ -105,9 +117,23 @@ def read_readme() -> str:
         return ""
 
 
-sys.path.append(Path.cwd().as_posix())
+install_requires = fetch_requirements("requirements.txt")
 
-from build_support import BuildPy, Sdist  # noqa: E402
+extras = {}
+
+extras["vllm"] = [
+    "vllm",
+    "pillow>=10.3.0",
+]
+
+extras["test"] = [
+    "pytest",
+    "accelerate>=0.27.2",
+    "transformers>=4.37.2",
+    "parameterized",
+]
+
+sys.path.append(Path.cwd().as_posix())
 
 
 class CMakeExtension(Extension):
@@ -179,7 +205,7 @@ class cmake_build_ext(build_ext):
         for ext in self.extensions:
             self.configure(ext)
 
-            ext_target_name = ext.name.removeprefix("sllm_store.")
+            ext_target_name = remove_prefix(ext.name, "sllm_store.")
             # num_jobs = 32
 
             build_args = [
@@ -196,8 +222,6 @@ class cmake_build_ext(build_ext):
 
 
 cmdclass = {
-    "build_py": BuildPy,
-    "sdist": Sdist,
     "build_ext": cmake_build_ext,
     "install": CustomInstall,
 }
@@ -205,17 +229,23 @@ cmdclass = {
 setup(
     name="serverless-llm-store",
     version="0.8.0",
+    python_requires=">=3.12,<3.13",
     ext_modules=[
         CMakeExtension(name="sllm_store._C"),
         CMakeExtension(name="sllm_store._checkpoint_store"),
     ],
+    install_requires=install_requires,
     long_description=read_readme(),
     long_description_content_type="text/markdown",
+    extras_require=extras,
     entry_points={
         "console_scripts": ["sllm-store=sllm_store.cli:main"],
+        "vllm.general_plugins": [
+            "sllm_store=sllm_store.vllm_loader:register",
+        ],
     },
     package_data={
-        "sllm_store": ["py.typed", "*.so", "preparation-lock.sha256"],
+        "sllm_store": ["py.typed", "*.so"],
     },
     packages=[
         "sllm_store",

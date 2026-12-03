@@ -42,6 +42,10 @@ from sllm_store.utils import (
 logger = init_logger(__name__)
 
 
+def _get_uuid():
+    return str(uuid.uuid4())
+
+
 def save_dict(
     state_dict: Dict[str, torch.Tensor], model_path: Union[str, os.PathLike]
 ):
@@ -80,15 +84,13 @@ def load_dict(
     model_path: Union[str, os.PathLike],
     device_map: Dict[str, int],
     storage_path: Optional[str] = None,
-    server_address: str = "127.0.0.1:8073",
 ):
     replica_uuid, state_dict = load_dict_non_blocking(
-        model_path, device_map, storage_path, server_address=server_address
+        model_path, device_map, storage_path
     )
 
-    client = SllmStoreClient(server_address)
-    if client.confirm_model_loaded(model_path, replica_uuid) is False:
-        raise RuntimeError(f"Failed to confirm Store restore: {model_path}")
+    client = SllmStoreClient("127.0.0.1:8073")
+    client.confirm_model_loaded(model_path, replica_uuid)
 
     return state_dict
 
@@ -97,9 +99,8 @@ def load_dict_non_blocking(
     model_path: Optional[Union[str, os.PathLike]],
     device_map: Dict[str, int],
     storage_path: Optional[str] = None,
-    server_address: str = "127.0.0.1:8073",
 ):
-    client = SllmStoreClient(server_address)
+    client = SllmStoreClient("127.0.0.1:8073")
     ret = client.load_into_cpu(model_path)
     if not ret:
         raise ValueError(f"Failed to load model {model_path} into CPU")
@@ -135,7 +136,7 @@ def load_dict_non_blocking(
     )
     logger.debug(f"allocate_cuda_memory takes {time.time() - start} seconds")
 
-    replica_uuid = str(uuid.uuid4())
+    replica_uuid = _get_uuid()
     ret = client.load_into_gpu(
         model_path,
         replica_uuid,

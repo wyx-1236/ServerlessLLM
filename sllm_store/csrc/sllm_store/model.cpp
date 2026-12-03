@@ -36,7 +36,6 @@
 #include <glog/logging.h>
 
 #include "error_handling.h"
-#include "partition_reader.h"
 
 int Model::Initialize(const std::filesystem::path storage_path) {
   std::lock_guard<std::mutex> lock(mutex_);
@@ -142,6 +141,19 @@ int Model::ToHost(int num_threads) {
 
   for (int thread_idx = 0; thread_idx < num_threads; ++thread_idx) {
     futures.emplace_back(std::async(std::launch::async, [&, thread_idx]() {
+      size_t partition_id = 0;
+      size_t file_offset = thread_idx * chunk_per_thread * chunk_size;
+      while (partition_id < partition_sizes_.size() &&
+             file_offset >= partition_sizes_.at(partition_id)) {
+        file_offset -= partition_sizes_.at(partition_id);
+        partition_id += 1;
+      }
+      if (partition_id >= partition_sizes_.size()) {
+        LOG(INFO) << "Thread " << thread_idx << " early exits";
+        return 0;
+      }
+      LOG(INFO) << "Thread " << thread_idx << " starting from partition "
+                << partition_id << " offset " << file_offset;
       for (size_t chunk_idx = thread_idx * chunk_per_thread;
            chunk_idx < (thread_idx + 1) * chunk_per_thread &&
            chunk_idx < num_chunks;
@@ -159,15 +171,43 @@ int Model::ToHost(int num_threads) {
           return 0;
         }
 
-        try {
-          sllm_store::ReadPartitionRange(file_descriptors, partition_sizes_,
-                                         host_buffers[chunk_idx],
-                                         chunk_idx * chunk_size, size);
-        } catch (const std::exception& error) {
-          LOG(ERROR) << "Reading model " << model_path_ << " chunk "
-                     << chunk_idx << " failed: " << error.what();
+        int fd = file_descriptors[partition_id];
+        size_t aligned_size = (size + 4095) & ~static_cast<size_t>(4095);
+        size_t read_size = (aligned_size <= chunk_size) ? aligned_size : size;
+        ssize_t ret =
+            pread(fd, (void*)host_buffers[chunk_idx], read_size, file_offset);
+        if (ret < 0) {
+          auto tensor_path = partition_paths_[partition_id];
+          LOG(ERROR) << "pread() failed for file: " << tensor_path
+                     << ", error: " << strerror(errno);
           return -1;
+        } else if (ret != size) {
+          if (ret < size && partition_id + 1 < file_descriptors.size()) {
+            partition_id += 1;
+            file_offset = 0;
+            size_t remaining_size = size - ret;
+            int fd = file_descriptors[partition_id];
+            size_t aligned_rem =
+                (remaining_size + 4095) & ~static_cast<size_t>(4095);
+            size_t rem_read_size = (ret + aligned_rem <= chunk_size)
+                                       ? aligned_rem
+                                       : remaining_size;
+            ret = pread(fd, (void*)(host_buffers[chunk_idx] + ret),
+                        rem_read_size, file_offset);
+            if (ret != remaining_size) {
+              auto tensor_path = partition_paths_[partition_id];
+              LOG(ERROR) << "Failed to read file: " << tensor_path
+                         << " read: " << ret << " expected: " << remaining_size;
+              return -1;
+            }
+          } else {
+            auto tensor_path = partition_paths_[partition_id];
+            LOG(ERROR) << "Failed to read file: " << tensor_path
+                       << " read: " << ret << " expected: " << size;
+            return -1;
+          }
         }
+        file_offset += ret;
 
         host_ptr_vector_->enqueue(chunk_idx, Batch{chunk_idx, size});
       }

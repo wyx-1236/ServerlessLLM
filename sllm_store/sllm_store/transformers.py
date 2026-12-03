@@ -68,6 +68,10 @@ from transformers.utils.quantization_config import (
 logger = init_logger(__name__)
 
 
+def _get_uuid():
+    return str(uuid.uuid4())
+
+
 def save_model(model: nn.Module, model_path: str):
     """
     Args:
@@ -273,7 +277,7 @@ def best_effort_load(
     if not ret:
         raise ValueError(f"Failed to load model {model_path} into CPU")
 
-    replica_uuid = str(uuid.uuid4())
+    replica_uuid = _get_uuid()
     device_map = _transform_device_map_to_dict(device_map)
 
     if isinstance(device_map, dict) and (

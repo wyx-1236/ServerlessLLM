@@ -17,22 +17,26 @@
 //  ----------------------------------------------------------------------------
 #include "tensor_writer.h"
 
+#include <iostream>
+
 TensorWriter::TensorWriter(const std::string& filename) : filename_(filename) {}
 
 TensorWriter::~TensorWriter() {}
 
 uint64_t TensorWriter::writeRecord(const char* data, size_t size) {
   if (partition_idx_ == -1 || partition_size_ + size > kPartitionMaxSize) {
-    if (buffer_) {
-      buffer_->finish();
+    // Align previous partition to 4K before rollover for O_DIRECT reads.
+    if (partition_idx_ >= 0 && partition_size_ % kAlignment != 0) {
+      size_t pad = kAlignment - (partition_size_ % kAlignment);
+      static const char zeros[kAlignment] = {0};
+      offset_ += buffer_->writeData(zeros, pad);
     }
-    // Publish the partition state only after its buffer is constructed.
-    const int next_partition = partition_idx_ + 1;
-    std::string partition_filename =
-        filename_ + "_" + std::to_string(next_partition);
-    buffer_ = std::make_unique<AlignedBuffer>(partition_filename);
-    partition_idx_ = next_partition;
+    // create a new partition
+    partition_idx_++;
     partition_size_ = 0;
+    std::string partition_filename =
+        filename_ + "_" + std::to_string(partition_idx_);
+    buffer_ = std::make_unique<AlignedBuffer>(partition_filename);
   }
 
   uint64_t start_offset = offset_;
@@ -44,12 +48,8 @@ uint64_t TensorWriter::writeRecord(const char* data, size_t size) {
   }
   offset_ += written;
   partition_size_ += written;
+  // std::cerr << "writeRecord: " << partition_idx_ << " " << partition_size_ <<
+  // " " << kPartitionMaxSize << std::endl;
 
   return start_offset;
-}
-
-void TensorWriter::finish() {
-  if (buffer_) {
-    buffer_->finish();
-  }
 }

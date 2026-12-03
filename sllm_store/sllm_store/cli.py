@@ -18,12 +18,11 @@
 
 import asyncio
 import importlib
-import json
 import os
+import shutil
 import sys
 import logging
 import time
-from pathlib import Path
 from typing import Optional
 import torch
 import click
@@ -54,6 +53,104 @@ def resolve_storage_path(cli_path: Optional[str]) -> str:
     if env_path:
         return os.path.expanduser(env_path)
     return os.path.expanduser("~/models/")
+
+
+class VllmModelDownloader:
+    def __init__(self):
+        pass
+
+    def download_vllm_model(
+        self,
+        model_name: str,
+        torch_dtype: str,
+        tensor_parallel_size: int = 1,
+        storage_path: Optional[str] = None,
+        local_model_path: Optional[str] = None,
+        pattern: Optional[str] = None,
+        max_size: Optional[int] = None,
+    ):
+        import gc
+        from tempfile import TemporaryDirectory
+
+        import torch
+        from huggingface_hub import snapshot_download
+        from vllm import LLM
+
+        # Resolve storage path with priority: CLI > env var > default
+        storage_path = resolve_storage_path(storage_path)
+
+        def _run_writer(input_dir, model_name):
+            # load models from the input directory
+            llm_writer = LLM(
+                model=input_dir,
+                download_dir=input_dir,
+                dtype=torch_dtype,
+                tensor_parallel_size=tensor_parallel_size,
+                num_gpu_blocks_override=2,
+                enforce_eager=True,
+                max_model_len=16,
+                trust_remote_code=True,
+                worker_extension_cls=(
+                    "sllm_store.vllm_loader.ServerlessLLMWorkerExtension"
+                ),
+            )
+            model_path = os.path.join(storage_path, model_name)
+            llm_writer.collective_rpc(
+                "save_serverless_llm_state",
+                args=(model_path, pattern, max_size),
+            )
+            for file in os.listdir(input_dir):
+                # Copy the metadata files into the output directory
+                if os.path.splitext(file)[1] not in (
+                    ".bin",
+                    ".pt",
+                    ".safetensors",
+                ):
+                    src_path = os.path.join(input_dir, file)
+                    dest_path = os.path.join(model_path, file)
+                    if os.path.isdir(src_path):
+                        shutil.copytree(
+                            src_path, dest_path, dirs_exist_ok=True
+                        )
+                    else:
+                        shutil.copy(src_path, dest_path)
+            if hasattr(llm_writer, "llm_engine") and hasattr(
+                llm_writer.llm_engine, "engine_core"
+            ):
+                llm_writer.llm_engine.engine_core.shutdown()
+            del llm_writer
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+                torch.cuda.synchronize()
+
+        try:
+            with TemporaryDirectory() as cache_dir:
+                input_dir = local_model_path
+                if input_dir is None and os.path.isdir(model_name):
+                    input_dir = model_name
+                # download from huggingface
+                if input_dir is None:
+                    input_dir = snapshot_download(
+                        model_name,
+                        cache_dir=cache_dir,
+                        allow_patterns=[
+                            "*.safetensors",
+                            "*.bin",
+                            "*.json",
+                            "*.txt",
+                        ],
+                    )
+                _run_writer(input_dir, model_name)
+        except Exception as e:
+            print(f"An error occurred while saving the model: {e}")
+            # remove the output dir only if it exists
+            output_path = os.path.join(storage_path, model_name)
+            if os.path.exists(output_path):
+                shutil.rmtree(output_path)
+            raise RuntimeError(
+                f"Failed to save {model_name} for vllm backend: {e}"
+            ) from e
 
 
 logger = init_logger(__name__)
@@ -151,6 +248,12 @@ def start(
     default=None,
     help="Local path to save the model (default: $STORAGE_PATH or ~/models/)",  # noqa: E501
 )
+@click.option(
+    "--torch-dtype",
+    default="auto",
+    show_default=True,
+    help="Torch dtype for vLLM model export (e.g., auto, float16, bfloat16).",
+)
 def save(
     model_name,
     backend,
@@ -158,6 +261,7 @@ def save(
     tensor_parallel_size,
     local_model_path,
     storage_path,
+    torch_dtype,
 ):
     """
     Saves a model to the sllm-store's storage.
@@ -174,12 +278,11 @@ def save(
 
     try:
         if backend == "vllm":
-            from sllm_store.vllm_export import export_vllm_model
-
+            downloader = VllmModelDownloader()
             storage_path = os.path.join(storage_path, "vllm")
-            export_vllm_model(
+            downloader.download_vllm_model(
                 model_name,
-                "float16",
+                torch_dtype,
                 tensor_parallel_size=tensor_parallel_size,
                 storage_path=storage_path,
                 local_model_path=local_model_path,
@@ -284,28 +387,11 @@ def load(
         if backend == "vllm":
             from vllm import LLM
 
-            from sllm_store.artifact import MANIFEST, validate_artifact
-
-            store_root = Path(storage_path).resolve()
-            model_path = (store_root / "vllm" / model_name).resolve()
-            if not model_path.is_relative_to(store_root):
-                raise ValueError("Artifact must be contained in store_root")
-            manifest = json.loads(
-                (model_path / MANIFEST).read_text(encoding="utf-8")
-            )
-            identity = manifest["identity"]
-            validate_artifact(model_path, identity)
+            model_full_path = os.path.join(storage_path, "vllm", model_name)
             llm = LLM(
-                model=str(model_path),
+                model=model_full_path,
                 load_format="serverless_llm",
-                dtype=identity["dtype"].removeprefix("torch."),
-                tensor_parallel_size=identity["world_size"],
-                model_loader_extra_config={
-                    "artifact_path": str(model_path),
-                    "identity": identity,
-                    "store_root": str(store_root),
-                    "store_address": "127.0.0.1:8073",
-                },
+                dtype="auto",
             )
             logger.info(
                 f"Model loading time: {time.time() - start_load_time:.2f}s"

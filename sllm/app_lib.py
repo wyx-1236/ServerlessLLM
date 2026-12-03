@@ -16,10 +16,12 @@
 #  limitations under the license.                                              #
 # ---------------------------------------------------------------------------- #
 from contextlib import asynccontextmanager
+import json
 
 import ray
 import ray.exceptions
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import StreamingResponse
 
 from sllm.logger import init_logger
 
@@ -124,6 +126,19 @@ def create_app() -> FastAPI:
 
         request_router = ray.get_actor(model_name, namespace="models")
         logger.info(f"Got request router for {model_name}")
+
+        if action == "generate" and body.get("stream") is True:
+            async def event_stream():
+                async for ref in request_router.inference_stream.remote(
+                    body, action
+                ):
+                    chunk = await ref
+                    yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
+                yield "data: [DONE]\n\n"
+
+            return StreamingResponse(
+                event_stream(), media_type="text/event-stream"
+            )
 
         result = request_router.inference.remote(body, action)
         return await result

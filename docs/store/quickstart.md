@@ -13,14 +13,14 @@ ServerlessLLM Store provides a model manager and two key functions:
 
 ## Requirements
 - OS: Ubuntu 20.04
-- Python: 3.10
+- Python: 3.12
 - GPU: compute capability 7.0 or higher
 
 ## Installations
 
 ### Create a virtual environment
 ```bash
-conda create -n sllm-store python=3.10 -y
+conda create -n sllm-store python=3.12 -y
 conda activate sllm-store
 ```
 
@@ -112,31 +112,11 @@ print(tokenizer.decode(outputs[0], skip_special_tokens=True))
 
 ServerlessLLM integrates with vLLM to provide fast model loading capabilities. Follow these steps to set up and use ServerlessLLM with vLLM.
 
-### Prerequisites
+### Install the Store plugin
 
-Before using ServerlessLLM with vLLM, you need to apply a compatibility patch to your vLLM installation. This patch has been tested with vLLM version `0.11.2`.
-
-### Apply the vLLM Patch
-
-1. **Check patch status** (optional):
-   ```bash
-   ./sllm_store/vllm_patch/check_patch.sh
-   ```
-
-2. **Apply the patch**:
-   ```bash
-   ./sllm_store/vllm_patch/patch.sh
-   ```
-
-3. **Remove the patch** (if needed):
-   ```bash
-   ./sllm_store/vllm_patch/remove_patch.sh
-   ```
-
-:::note
-The patch file is located at `sllm_store/vllm_patch/sllm_load.patch` in the ServerlessLLM repository.
-:::
-
+Install `serverless-llm-store` in the same environment as vLLM.
+Its `vllm.general_plugins` entry point automatically registers the
+`serverless_llm` model loader. No vLLM source patch is required.
 
 Our api aims to be compatible with the `sharded_state` load format in vLLM. Thus, due to the model modifications about the model architecture done by vLLM, the model format for vLLM is **not** the same as we used in transformers. Thus, the `ServerlessLLM format` mentioned in the subsequent sections means the format integrated with vLLM, which is different from the `ServerlessLLM format` used in the previous sections.
 

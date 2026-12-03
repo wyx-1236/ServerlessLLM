@@ -233,15 +233,3 @@ Icon
 Network Trash Folder
 Temporary Items
 .apdisk
-
-# Local experiment output and scratch files
-/artifacts/
-/results/
-/tmp/
-
-# Upgrade validation materials live outside the runtime review branch.
-/uv.lock
-/tests/baseline/
-/scripts/baseline/
-/docs/baseline/*
-!/docs/baseline/README.md

@@ -17,12 +17,12 @@
 # ---------------------------------------------------------------------------- #
 
 # Adapted from https://github.com/vllm-project/vllm/blob/23c1b10a4c8cd77c5b13afa9242d67ffd055296b/Dockerfile
-ARG CUDA_VERSION=12.1.1
+ARG CUDA_VERSION=13.0.2
 #################### BASE BUILD IMAGE ####################
 # prepare basic build environment
-FROM nvidia/cuda:${CUDA_VERSION}-devel-ubuntu20.04 AS builder
-ARG CUDA_VERSION=12.1.1
-ARG PYTHON_VERSION=3.10
+FROM nvidia/cuda:${CUDA_VERSION}-devel-ubuntu24.04 AS builder
+ARG CUDA_VERSION=13.0.2
+ARG PYTHON_VERSION=3.12
 ARG TARGETPLATFORM
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -39,7 +39,7 @@ RUN curl -fsSL https://github.com/conda-forge/miniforge/releases/latest/download
     && rm /tmp/mf.sh
 ENV PATH=${CONDA_DIR}/bin:$PATH
 SHELL ["/bin/bash", "-lc"]
-RUN conda create -y -n build python=3.10 pip setuptools wheel \
+RUN conda create -y -n build python=${PYTHON_VERSION} pip setuptools wheel \
     && conda run -n build python -V \
     && conda run -n build pip -V
 # Set the working directory
@@ -76,7 +76,14 @@ COPY README.md /app/
 RUN conda run -n build python setup.py bdist_wheel
 
 # Stage 2: Runner with conda environments
-FROM pytorch/pytorch:2.3.0-cuda12.1-cudnn8-devel
+FROM nvidia/cuda:${CUDA_VERSION}-devel-ubuntu24.04
+ARG PYTHON_VERSION=3.12
+ENV CONDA_DIR=/opt/conda
+COPY --from=builder /opt/conda /opt/conda
+ENV PATH=${CONDA_DIR}/bin:$PATH
+SHELL ["/bin/bash", "-lc"]
+RUN apt-get update -y && apt-get install -y --no-install-recommends \
+    ca-certificates git && rm -rf /var/lib/apt/lists/*
 
 # Set non-interactive installation
 ENV DEBIAN_FRONTEND=noninteractive \
@@ -87,11 +94,19 @@ ENV DEBIAN_FRONTEND=noninteractive \
 WORKDIR /app
 
 # Create conda environments for head and worker
-RUN conda create -n head python=3.10 -y && \
-    conda create -n worker python=3.10 -y
+RUN conda create -n head python=${PYTHON_VERSION} -y && \
+    conda create -n worker python=${PYTHON_VERSION} -y
 
 RUN conda run -n head pip install -U pip
 RUN conda run -n worker pip install -U pip
+
+# Copy the built wheels from the builder before installing requirements
+# so requirements.txt resolves serverless-llm-store from the local wheel.
+COPY --from=builder /app/sllm_store/dist /app/sllm_store/dist
+COPY --from=builder /app/dist /app/dist
+
+RUN conda run -n head pip install /app/sllm_store/dist/*.whl
+RUN conda run -n worker pip install /app/sllm_store/dist/*.whl
 
 # Copy requirements files
 COPY requirements.txt /app/
@@ -101,23 +116,9 @@ COPY requirements-worker.txt /app/
 
 RUN conda run -n worker pip install -r /app/requirements-worker.txt
 
-# Copy vllm patch for worker
-COPY sllm_store/vllm_patch /app/vllm_patch
-
-# Copy the built wheels from the builder
-COPY --from=builder /app/sllm_store/dist /app/sllm_store/dist
-COPY --from=builder /app/dist /app/dist
-
-# Install packages in head environment
-RUN conda run -n head pip install /app/sllm_store/dist/*.whl && \
-    conda run -n head pip install /app/dist/*.whl
-
-# Install packages in worker environment
-RUN conda run -n worker pip install /app/sllm_store/dist/*.whl && \
+# Install serverless-llm wheel in both environments
+RUN conda run -n head pip install /app/dist/*.whl && \
     conda run -n worker pip install /app/dist/*.whl
-
-# Apply vLLM patch in worker environment
-RUN conda run -n worker bash -c "cd /app && ./vllm_patch/patch.sh"
 
 # Copy the entrypoint
 COPY entrypoint.sh .
