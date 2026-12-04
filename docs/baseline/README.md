@@ -11,8 +11,8 @@ scheduler, and live-migration design.
 | Store native `O_DIRECT` | `sllm_store/csrc/checkpoint/{aligned_buffer,tensor_writer,checkpoint}.cpp`, `csrc/sllm_store/model.cpp` | 4K-aligned tail flush/`ftruncate`, partition rollover padding, 4K-aligned `pread` reads, `bool`/`fp8` dtype mapping |
 | Model export & Transformers | `sllm_store/sllm_store/{cli,transformers}.py`, `sllm_store/examples/save_vllm_model.py`, `sllm/model_downloader.py` | Export via `worker_extension_cls` + `collective_rpc`, `--torch-dtype auto`, `from_config(..., dtype=...)` |
 | vLLM backend & SSE | `sllm/backends/vllm_backend.py`, `sllm/app_lib.py` | Updated `AsyncEngineArgs`/abort/shutdown lifecycle, active request cleanup, optional `stream=True` SSE, Figure 4 `resume_generate` |
-| Live migration & control | `sllm/routers/{migration_router,roundrobin_router}.py`, `controller.py`, `store_manager.py`, `inference_instance.py`, `utils.py`, `transformers_backend.py` | Fix `ready_inference_instances`/`await`, `migrating` gate, `shutdown(migrating=True)`, router delete cleanup, Transformers 5 cache fix |
-| Packaging & tests | `setup.py`, `pyproject.toml`, `sllm_store/{setup.py,pyproject.toml}`, `requirements*.txt`, `Dockerfile`, `.github/workflows/`, `tests/backend_test/vllm_backend_test.py` | Python 3.12 bounds, plugin entry point, dependency pins, CI/Docker cleanup, CPU backend unit tests |
+| Live migration & control | `sllm/routers/{migration_router,roundrobin_router}.py`, `controller.py`, `store_manager.py`, `inference_instance.py`, `utils.py`, `transformers_backend.py` | Fix `ready_inference_instances`/`await`, `migrating` gate, `shutdown(migrating=True)`, router delete cleanup (`shutdown()` stops/awaits loops, releases queued/in-flight requests and discards instances still starting; `MigrationRouter` accepts controller LoRA args), Transformers 5 cache fix |
+| Packaging & tests | `setup.py`, `pyproject.toml`, `sllm_store/{setup.py,pyproject.toml}`, `requirements*.txt`, `Dockerfile`, `.github/workflows/`, `tests/backend_test/vllm_backend_test.py`, `tests/router_test/roundrobin_router_test.py` | Python 3.12 bounds, plugin entry point, dependency pins, CI/Docker cleanup, CPU router/backend unit tests |
 
 ## Validation status
 
@@ -20,5 +20,5 @@ scheduler, and live-migration design.
   unaligned tail write/`ftruncate` and 4K `pread`, full CMake build of `_C` and
   `_checkpoint_store`, `vllm_loader` CPU tests, `vllm_backend_test.py`, FastAPI
   `stream=True` SSE contract, and 0-GPU Ray Figure 4 live migration.
-- **Stage 2–3 (Pending GPU approval)**: Real GPU model export/restore parity,
-  `TP=2`, live GPU migration, and CrossPool `xbench` baseline runs.
+- **Stage 2 (Real A100 GPU qualification on `192.168.5.188`, GPUs `0,1`, commit `b2aa694`, `Qwen/Qwen3-0.6B` `dtype="auto"`)**: Passed router/backend CPU unit tests (`12 passed`), `TP=1` Store export/offline parity (`max_top5_logprob_diff=0.000000`), HTTP/SSE (`chunks=25`), 4-request concurrency, mid-stream abort recovery, `/delete` zero-respawn cleanup, `TP=2` dual-GPU export/parity (`max_top5_logprob_diff=0.000000`), and 2-GPU Figure 4 live migration + `_cleanup_target()` rollback: concurrent non-stream + SSE live migration ×2 completed `3584` tokens with no leaked control frames and all migration markers present, and single-request SSE and non-stream live migration (`3584` tokens) each exactly matched their un-migrated `batch=1` baselines (cross-batch BF16 greedy equality is not expected).
+- **Stage 3 (Pending GPU approval)**: CrossPool `xbench` baseline runs and paper performance/latency reproduction.
