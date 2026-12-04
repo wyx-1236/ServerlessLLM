@@ -105,19 +105,22 @@ class RoundRobinRouter(SllmRouter):
         self.lora_lock = asyncio.Lock()
 
         self.auto_scaler = None
+        self.load_balancer = None
+        self.instance_start_tasks: Dict[str, asyncio.Task] = {}
+        self.instance_start_shutdown_timeout = 120
         logger.info(f"Created new handler for model {self.model_name}")
 
     async def start(
         self, auto_scaling_config: Dict[str, int], mode: str = "inference"
     ):
         self.model_loading_scheduler = ray.get_actor("model_loading_scheduler")
+        async with self.running_lock:
+            self.running = True
         if mode == "inference":
             async with self.auto_scaling_lock:
                 self.auto_scaling_config = auto_scaling_config
             self.auto_scaler = asyncio.create_task(self._auto_scaler_loop())
             self.load_balancer = asyncio.create_task(self._load_balancer_loop())
-        async with self.running_lock:
-            self.running = True
         logger.info(f"Started handler for model {self.model_name}")
 
     async def update(
@@ -160,6 +163,8 @@ class RoundRobinRouter(SllmRouter):
         logger.info(f"{request_data}, type: {type(request_data)}")
         async with self.instance_management_lock:
             if instance_id not in self.ready_inference_instances:
+                async with self.request_count_lock:
+                    self.request_count -= 1
                 logger.error(f"Instance {instance_id} not found")
                 return {"error": "Instance not found"}
             instance = self.ready_inference_instances[instance_id]
@@ -310,11 +315,33 @@ class RoundRobinRouter(SllmRouter):
     async def shutdown(self):
         async with self.running_lock:
             self.running = False
+        loop_tasks = [
+            task
+            for task in (self.auto_scaler, self.load_balancer)
+            if task is not None
+        ]
+        for task in loop_tasks:
+            task.cancel()
+        await asyncio.gather(*loop_tasks, return_exceptions=True)
         # stop all inference instances
         # return all unfinished requests
         while not self.request_queue.empty():
-            request_data, done_event = await self.request_queue.get()
-            done_event.set_result({"error": "Instance cancelled"})
+            instance_allocation = await self.request_queue.get()
+            if not instance_allocation.done():
+                instance_allocation.set_result("")
+
+        # Instances that are still starting clean themselves up once they
+        # observe that the router is no longer running.
+        start_tasks = list(self.instance_start_tasks.values())
+        if start_tasks:
+            _, pending = await asyncio.wait(
+                start_tasks, timeout=self.instance_start_shutdown_timeout
+            )
+            if pending:
+                logger.warning(
+                    f"{len(pending)} instance(s) of model {self.model_name} "
+                    "did not finish starting before shutdown"
+                )
 
         async with self.instance_management_lock:
             deleted_instance_id = list(self.ready_inference_instances.keys())
@@ -331,41 +358,46 @@ class RoundRobinRouter(SllmRouter):
         round_robin_index = 0
         while True:
             instance_allocation = await self.request_queue.get()
-            allocated = False
-            logger.info(f"A request is waiting for model {self.model_name}")
-            while not allocated:
-                # 1. get ready instances
-                instance_options = None
-                while not instance_options:
-                    await asyncio.sleep(1)
+            try:
+                allocated = False
+                logger.info(f"A request is waiting for model {self.model_name}")
+                while not allocated:
+                    # 1. get ready instances
+                    instance_options = None
+                    while not instance_options:
+                        await asyncio.sleep(1)
+                        async with self.instance_management_lock:
+                            instance_options = list(
+                                self.ready_inference_instances.keys()
+                            )
+                        logger.info(f"{instance_options}")
+                    logger.info(f"Got ready instances {instance_options}")
+                    instance_id = instance_options[
+                        round_robin_index % len(instance_options)
+                    ]
+                    round_robin_index += 1
                     async with self.instance_management_lock:
-                        instance_options = list(
-                            self.ready_inference_instances.keys()
-                        )
-                    logger.info(f"{instance_options}")
-                logger.info(f"Got ready instances {instance_options}")
-                instance_id = instance_options[
-                    round_robin_index % len(instance_options)
-                ]
-                round_robin_index += 1
-                async with self.instance_management_lock:
-                    if instance_id not in self.ready_inference_instances:
-                        continue
-                    instance = self.ready_inference_instances[instance_id]
-                    # check if the request queue reaches max length
-                    if await instance.check_request_queue():
-                        allocated = await instance.add_requests(1)
-                        if allocated:
-                            instance_allocation.set_result(instance_id)
-                    else:
-                        logger.info(
-                            f"Instance {instance_id} cannot add another request"
-                        )
-                if not allocated:
-                    await asyncio.sleep(self.loop_interval)
+                        if instance_id not in self.ready_inference_instances:
+                            continue
+                        instance = self.ready_inference_instances[instance_id]
+                        # check if the request queue reaches max length
+                        if await instance.check_request_queue():
+                            allocated = await instance.add_requests(1)
+                            if allocated:
+                                instance_allocation.set_result(instance_id)
+                        else:
+                            logger.info(
+                                f"Instance {instance_id} cannot add another request"
+                            )
+                    if not allocated:
+                        await asyncio.sleep(self.loop_interval)
+            except asyncio.CancelledError:
+                if not instance_allocation.done():
+                    instance_allocation.set_result("")
+                raise
 
     async def _auto_scaler_loop(self):
-        while True:
+        while self.running:
             # logger.info(f"Auto-scaling for model {self.model_name}")
             async with self.auto_scaling_lock:
                 auto_scaling_config = self.auto_scaling_config.copy()
@@ -426,7 +458,11 @@ class RoundRobinRouter(SllmRouter):
         )
         async with self.instance_management_lock:
             self.starting_inference_instances[instance_id] = instance
-        self.loop.create_task(self._start_instance(instance_id))
+        task = self.loop.create_task(self._start_instance(instance_id))
+        self.instance_start_tasks[instance_id] = task
+        task.add_done_callback(
+            lambda _, iid=instance_id: self.instance_start_tasks.pop(iid, None)
+        )
 
         return instance_id
 
@@ -494,9 +530,20 @@ class RoundRobinRouter(SllmRouter):
         await instance.backend_instance.init_backend.remote()
 
         async with self.instance_management_lock:
-            self.ready_inference_instances[instance_id] = instance
-            self.starting_inference_instances.pop(instance_id)
-        return instance_id
+            self.starting_inference_instances.pop(instance_id, None)
+            if self.running:
+                self.ready_inference_instances[instance_id] = instance
+                return instance_id
+        # The router was shut down while this instance was starting.
+        logger.info(f"Discarding instance {instance_id} started after shutdown")
+        async with instance.lock:
+            instance.status = False
+        await instance.backend_instance.shutdown.remote()
+        ray.kill(instance.backend_instance)
+        await self.model_loading_scheduler.deallocate_resource.remote(
+            self.model_name, instance_id, self.resource_requirements
+        )
+        return None
 
     async def _start_ft_instance(self, instance_id: str):
         async with self.instance_management_lock:

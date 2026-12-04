@@ -15,7 +15,7 @@
 #  see the license for the specific language governing permissions and         #
 #  limitations under the license.                                              #
 # ---------------------------------------------------------------------------- #
-from typing import Dict
+from typing import Dict, Optional
 
 import ray
 
@@ -35,6 +35,8 @@ class MigrationRouter(RoundRobinRouter):
         backend: str,
         backend_config: Dict,
         router_config: Dict,
+        enable_lora: bool = False,
+        lora_adapters: Optional[Dict[str, str]] = None,
     ) -> None:
         super().__init__(
             model_name,
@@ -42,6 +44,8 @@ class MigrationRouter(RoundRobinRouter):
             backend,
             backend_config,
             router_config,
+            enable_lora,
+            lora_adapters,
         )
         self.migration_record = {}
         self.migration_delta = self.router_config.get("migration_delta", 20)
