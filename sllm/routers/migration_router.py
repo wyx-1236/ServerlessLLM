@@ -15,6 +15,7 @@
 #  see the license for the specific language governing permissions and         #
 #  limitations under the license.                                              #
 # ---------------------------------------------------------------------------- #
+import asyncio
 from typing import Dict, Optional
 
 import ray
@@ -178,10 +179,11 @@ class MigrationRouter(RoundRobinRouter):
 
         try:
             if preempted is not None:
-                _, target_instance = self._resolve_target(instance_id)
+                target_id, target_instance = self._resolve_target(instance_id)
                 if target_instance is None:
                     yield {"error": "No target instance found"}
                     return
+                logger.info(f"Resuming stream on target instance: {target_id}")
                 resumed_req = self._prepare_resume(req, preempted)
                 await target_instance.add_requests(1)
                 try:
@@ -201,6 +203,9 @@ class MigrationRouter(RoundRobinRouter):
 
     async def execute_migration_plan(self, migration_plan):
         logger.info(f"Executing migration plan: {migration_plan}")
+        async with self.running_lock:
+            if not self.running:
+                return None
         source_instance = migration_plan.source_instance
         source_instance_id = source_instance.instance_id
         target_node_id = migration_plan.target_node_id
@@ -215,6 +220,14 @@ class MigrationRouter(RoundRobinRouter):
         logger.info(f"Startup config: {startup_config}, {self.backend_config}")
 
         instance_id = self._new_instance_id()
+        task = asyncio.current_task()
+        if task is not None:
+            self.instance_start_tasks[instance_id] = task
+            task.add_done_callback(
+                lambda _, iid=instance_id: self.instance_start_tasks.pop(
+                    iid, None
+                )
+            )
         target_instance = InstanceHandle(
             instance_id=instance_id,
             max_queue_length=10,
@@ -296,6 +309,8 @@ class MigrationRouter(RoundRobinRouter):
                 migration_iter += 1
 
             async with self.instance_management_lock:
+                if not self.running:
+                    raise RuntimeError("router shut down during migration")
                 if source_instance_id not in self.ready_inference_instances:
                     logger.error(f"Instance {source_instance_id} not found")
                     await _cleanup_target()

@@ -15,12 +15,14 @@
 #  limitations under the license.                                              #
 # ---------------------------------------------------------------------------- #
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from sllm.routers.migration_router import MigrationRouter
 from sllm.routers.roundrobin_router import RoundRobinRouter
+from sllm.utils import InstanceHandle
 
 RESOURCES = {"num_cpus": 1, "num_gpus": 1}
 
@@ -124,3 +126,107 @@ async def test_shutdown_cleans_up_instance_still_starting():
     scheduler.deallocate_resource.remote.assert_awaited_once_with(
         "test-model", instance_id, RESOURCES
     )
+
+
+@pytest.mark.asyncio
+async def test_start_instance_releases_allocation_after_shutdown():
+    router = make_router()
+    router.running = True
+    router.auto_scaling_config = {"metric": "concurrency", "target": 1}
+
+    async def allocate_then_stop(*args, **kwargs):
+        router.running = False
+        return "0"
+
+    scheduler = MagicMock()
+    scheduler.allocate_resource.remote = AsyncMock(
+        side_effect=allocate_then_stop
+    )
+    scheduler.deallocate_resource.remote = AsyncMock(return_value=True)
+    router.model_loading_scheduler = scheduler
+
+    start_remote = MagicMock()
+    with patch("sllm.routers.roundrobin_router.start_instance", start_remote):
+        instance_id = await router._create_instance()
+        tasks = list(router.instance_start_tasks.values())
+        await asyncio.gather(*tasks)
+
+    scheduler.deallocate_resource.remote.assert_awaited_once_with(
+        "test-model", instance_id, RESOURCES
+    )
+    start_remote.options.assert_not_called()
+    assert router.starting_inference_instances == {}
+    assert router.ready_inference_instances == {}
+
+
+@pytest.mark.asyncio
+async def test_lora_not_found_releases_request_slot():
+    router = RoundRobinRouter("test-model", RESOURCES, "vllm", {}, {}, True, {})
+    router.running = True
+    instance = MagicMock(add_requests=AsyncMock())
+    router.ready_inference_instances["i"] = instance
+
+    task = asyncio.create_task(
+        router.inference({"lora_adapter_name": "x"}, "generate")
+    )
+    fut = await router.request_queue.get()
+    fut.set_result("i")
+    result = await asyncio.wait_for(task, timeout=2)
+
+    assert result == {"error": "Lora adapter x not found"}
+    assert router.request_count == 0
+    instance.add_requests.assert_awaited_once_with(-1)
+
+
+@pytest.mark.asyncio
+async def test_migration_aborts_when_router_shut_down():
+    router = MigrationRouter("test-model", RESOURCES, "vllm", {}, {})
+    router.running = True
+    scheduler = MagicMock()
+    scheduler.mark_resource.remote = AsyncMock(return_value=True)
+    scheduler.deallocate_resource.remote = AsyncMock(return_value=True)
+    router.model_loading_scheduler = scheduler
+
+    async def poll_then_stop():
+        router.running = False
+        return []
+
+    src_backend = MagicMock()
+    src_backend.get_current_tokens.remote = AsyncMock(
+        side_effect=poll_then_stop
+    )
+    src_handle = InstanceHandle(
+        instance_id="src", max_queue_length=1, num_gpu=1
+    )
+    src_handle.backend_instance = src_backend
+    router.ready_inference_instances["src"] = src_handle
+
+    target_backend = MagicMock()
+    target_backend.init_backend.remote = AsyncMock()
+    target_backend.shutdown.remote = AsyncMock()
+    start_remote = MagicMock()
+    start_remote.options.return_value.remote = AsyncMock()
+
+    plan = SimpleNamespace(
+        target_node_id="1",
+        source_instance=SimpleNamespace(instance_id="src"),
+    )
+    with (
+        patch("sllm.routers.migration_router.start_instance", start_remote),
+        patch(
+            "sllm.routers.migration_router.ray.get_actor",
+            return_value=target_backend,
+        ),
+        patch("sllm.routers.migration_router.ray.kill") as kill,
+    ):
+        task = asyncio.create_task(router.execute_migration_plan(plan))
+        with pytest.raises(RuntimeError):
+            await task
+        await asyncio.sleep(0)
+
+    assert list(router.ready_inference_instances) == ["src"]
+    assert src_handle.migrating is False
+    target_backend.shutdown.remote.assert_awaited_once()
+    kill.assert_called_once_with(target_backend)
+    scheduler.deallocate_resource.remote.assert_awaited_once()
+    assert router.instance_start_tasks == {}

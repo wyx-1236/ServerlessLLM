@@ -174,6 +174,9 @@ class RoundRobinRouter(SllmRouter):
             lora_adapter_name = request_data["lora_adapter_name"]
             if lora_adapter_name not in self.loaded_lora_adapters:
                 logger.error(f"Lora adapter {lora_adapter_name} not found")
+                await instance.add_requests(-1)
+                async with self.request_count_lock:
+                    self.request_count -= 1
                 return {"error": f"Lora adapter {lora_adapter_name} not found"}
             await instance.backend_instance.load_lora_adapter.remote(
                 lora_name=lora_adapter_name,
@@ -498,6 +501,13 @@ class RoundRobinRouter(SllmRouter):
                 self.model_name, instance_id, self.resource_requirements
             )
         )
+        if not self.running:
+            await self.model_loading_scheduler.deallocate_resource.remote(
+                self.model_name, instance_id, self.resource_requirements
+            )
+            async with self.instance_management_lock:
+                self.starting_inference_instances.pop(instance_id, None)
+            return None
         startup_config = {
             "num_cpus": self.resource_requirements["num_cpus"],
             "num_gpus": self.resource_requirements["num_gpus"],
