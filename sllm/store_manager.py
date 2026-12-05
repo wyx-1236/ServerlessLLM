@@ -29,6 +29,7 @@ from sllm.model_downloader import (
     VllmModelDownloader,
     download_lora_adapter,
     download_transformers_model,
+    vllm_model_exists,
 )
 from sllm.utils import get_worker_nodes
 from sllm_store.client import SllmStoreClient
@@ -533,6 +534,11 @@ class StoreManager:
         logger.info(
             f"Downloading {pretrained_model_name_or_path} to node {node_id}"
         )
+        if await vllm_model_exists.options(
+            resources={"worker_node": 0.1, f"worker_id_{node_id}": 0.1}
+        ).remote(model_name):
+            logger.info(f"{model_name} already exists on node {node_id}")
+            return
         vllm_backend_downloader = (
             ray.remote(VllmModelDownloader)
             .options(

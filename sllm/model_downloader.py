@@ -153,6 +153,12 @@ def download_lora_adapter(
     return True
 
 
+@ray.remote(num_cpus=0)
+def vllm_model_exists(model_name: str) -> bool:
+    storage_path = os.getenv("STORAGE_PATH", os.path.expanduser("~/models"))
+    return os.path.exists(os.path.join(storage_path, "vllm", model_name))
+
+
 class VllmModelDownloader:
     def __init__(self):
         pass
